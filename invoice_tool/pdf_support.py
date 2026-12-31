@@ -97,6 +97,7 @@ def process_pdf_page(
         original_extracted_fields=chosen.as_cloud_fields(),
         source_page=page_number,
         source_pages=[page_number],
+        page_values={page_number: chosen.as_cloud_fields()},
         recognition_source=source,
     )
 
@@ -177,25 +178,28 @@ def merge_pdf_continuation_pages(records: list[InvoiceRecord]) -> list[InvoiceRe
             continue
         previous = compatible[0]
 
+        if not previous.page_values:
+            previous.page_values[previous.source_page or 1] = previous.as_cloud_fields()
+        previous.page_values.update(record.page_values or {record.source_page or 1: record.as_cloud_fields()})
         previous.source_pages = sorted(set(previous.source_pages + record.source_pages))
         previous.raw_text = f"{previous.raw_text}\n\n--- 合并 PDF 第 {record.source_page} 页 ---\n\n{record.raw_text}".strip()
         for line in record.raw_ocr:
             previous.raw_ocr.append({**line, "sequence": len(previous.raw_ocr) + 1})
-        conflicts: list[str] = []
+        conflicts = previous.conflicts
         for field_name in ("amount", "tax", "total", "seller_name", "invoice_code", "invoice_date"):
             old_value = getattr(previous, field_name)
             new_value = getattr(record, field_name)
+            if field_name in conflicts:
+                continue
             if old_value is None:
                 setattr(previous, field_name, new_value)
             elif new_value is not None and old_value != new_value:
                 setattr(previous, field_name, None)
                 conflicts.append(field_name)
         if conflicts:
-            previous.original_extracted_fields["merged_page_conflicts"] = conflicts
-            _add_review(previous, "同一 PDF 发票的多页字段存在冲突，相关字段已留空待人工确认")
+            previous.original_extracted_fields["merged_page_conflicts"] = list(conflicts)
+            previous.original_extracted_fields["pages"] = previous.page_values
         validate_record(previous)
-        if conflicts:
-            _add_review(previous, "同一 PDF 发票的多页字段存在冲突，相关字段已留空待人工确认")
     return output
 
 

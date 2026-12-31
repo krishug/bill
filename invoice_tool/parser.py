@@ -279,31 +279,51 @@ def _summary_values_by_columns(
 
 
 def _seller(lines: list[OCRLine], rows: list[list[OCRLine]]) -> str | None:
-    # Invoice layouts commonly print buyer and seller blocks separately. Prefer
-    # the block explicitly introduced by 销售方, then its 名称 field.
+    def company(value: str) -> str | None:
+        value = re.split(r"纳税人识别号|统一社会信用代码|购买方|购方信息|地址、电话|开户行",value)[0].strip(" ：:")
+        return value if value and not re.search(r"项目名称|货物名称|销售方信息|规格型号|价税合计",value) else None
+
+    # Look for a self-contained caption before considering a nearby name.
+    direct = set()
+    for line in lines:
+        match = re.search(r"(?:销售方|销方)(?:信息)?(?:公司)?名称:?(.+)", _clean(line.text))
+        if match and (name := company(match.group(1))):
+            direct.add(name)
+    if direct:
+        return direct.pop() if len(direct)==1 else None
+    buyers = [b for b in lines if "购买方" in _clean(b.text) or "购方信息" in _clean(b.text)]
+    sellers = [s for s in lines if "销售方" in _clean(s.text) or "销方信息" in _clean(s.text)]
+    matches = set()
     for index, row in enumerate(rows):
-        anchor = next((line for line in row if "销售方" in _clean(line.text)), None)
+        anchor = next((line for line in row if line in sellers), None)
         if not anchor:
             continue
         ax, ay = anchor.center
-        nearby: list[tuple[float, str]] = []
-        for candidate in (item for nearby_row in rows[index : min(index + 5, len(rows))] for item in nearby_row):
-            cleaned = _clean(candidate.text)
-            if "名称" not in cleaned or "销售方" in cleaned or any(
-                marker in cleaned for marker in ("纳税人识别号", "统一社会信用代码")
-            ):
-                continue
-            cx, cy = candidate.center
-            nearby.append((abs(cy - ay) + abs(cx - ax) * 0.1, candidate.text))
-        if nearby:
-            text = min(nearby, key=lambda item: item[0])[1]
-            match = re.search(r"名称\s*[:：]?\s*(.+)", text)
-            if match:
-                name = match.group(1).strip()
-                for marker in ("纳税人识别号", "统一社会信用代码"):
-                    name = name.split(marker, 1)[0].strip(" ：:")
-                if name:
-                    return name
+        def in_seller_area(item: OCRLine) -> bool:
+            x,y = item.center
+            for buyer in buyers:
+                bx,by = buyer.center
+                if abs(by-ay) < 18 and abs(x-bx) <= abs(x-ax):
+                    return False
+                if abs(by-ay) >= 18 and abs(y-by) < abs(y-ay):
+                    return False
+            return True
+        for group in rows[index:index+4]:
+            if any("项目名称" in _clean(b.text) or "价税合计" in _clean(b.text) for b in group):
+                break
+            for pos, item in enumerate(group):
+                text = _clean(item.text)
+                if not re.match(r"^(?:(?:销售方|销方)(?:信息)?(?:公司)?)?名称",text):
+                    continue
+                if not in_seller_area(item):
+                    continue
+                value = text.split("名称",1)[1].strip(":")
+                if not value and pos+1<len(group) and in_seller_area(group[pos+1]):
+                    value = _clean(group[pos+1].text)
+                if name := company(value):
+                    matches.add(name)
+    if sellers or buyers:
+        return matches.pop() if len(matches)==1 else None
 
     # Fallback for classic invoices without a readable seller-side caption:
     # in the standard buyer-then-seller layout, the second 名称 field is seller.
@@ -311,14 +331,14 @@ def _seller(lines: list[OCRLine], rows: list[list[OCRLine]]) -> str | None:
     for row in rows:
         for line in row:
             text = line.text
-            if "名称" not in _clean(text) or any(tag in _clean(text) for tag in ("纳税人识别号", "统一社会信用代码")):
+            if not _clean(text).startswith("名称") or any(tag in _clean(text) for tag in ("纳税人识别号", "统一社会信用代码")):
                 continue
             match = re.search(r"名称\s*[:：]?\s*(.+)", text)
             if match:
                 value = match.group(1).strip()
                 if value and value not in names:
                     names.append(value)
-    return names[1] if len(names) >= 2 else None
+    return names[1] if len(names) == 2 else None
 
 
 def parse_invoice(lines: list[OCRLine], image_size: tuple[int, int]) -> InvoiceRecord:

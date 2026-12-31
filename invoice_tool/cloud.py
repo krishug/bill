@@ -15,7 +15,7 @@ from .validation import validate_record
 
 OPENCODE_GO_BASE_URL = "https://opencode.ai/zen/go/v1"
 OPENCODE_GO_VISION_MODEL = "deepseek-v4-flash-vision-exp"
-LOCAL_ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
+LOCAL_ENV_PATH = Path(os.environ.get("BILL_DIR", Path(__file__).resolve().parents[1])) / ".env"
 
 
 def _read_local_env() -> dict[str, str]:
@@ -57,13 +57,18 @@ class VisionConfig:
         # Use a dedicated variable so credentials configured for unrelated
         # services are never forwarded to the default endpoint by accident.
         local = _read_local_env()
-        key = _setting("INVOICE_VISION_API_KEY", local) or _setting("OPENCODE_GO_API_KEY", local)
+        custom = _setting("INVOICE_VISION_API_KEY", local)
+        key = custom or _setting("OPENCODE_GO_API_KEY", local)
         if not key:
+            return None
+        url = _setting("INVOICE_VISION_BASE_URL", local)
+        model = _setting("INVOICE_VISION_MODEL", local)
+        if (custom or url) and not (url and model):
             return None
         return cls(
             api_key=key,
-            base_url=(_setting("INVOICE_VISION_BASE_URL", local) or OPENCODE_GO_BASE_URL).rstrip("/"),
-            model=_setting("INVOICE_VISION_MODEL", local) or OPENCODE_GO_VISION_MODEL,
+            base_url=(url or OPENCODE_GO_BASE_URL).rstrip("/"),
+            model=model or OPENCODE_GO_VISION_MODEL,
         )
 
 
@@ -71,6 +76,8 @@ def cloud_fallback_needed(record: InvoiceRecord) -> bool:
     """Cloud fallback applies to OCR/image failures or unresolved field issues."""
     return bool(
         record.error
+        or record.status == "待复核"
+        and any("低于" in x or "识别不清" in x or "票号码位数" in x for x in record.validation_result)
         or any(
             issue.startswith("缺少")
             or "不一致" in issue
@@ -119,6 +126,8 @@ def apply_cloud_result(record: InvoiceRecord, fields: dict[str, Any]) -> Invoice
         setattr(record, field_name, cloud_value)
 
     record.recognition_source = cloud_record.recognition_source
+    record.cloud_used = True
+    record.cloud_fields = cloud_record.as_cloud_fields()
     record.error = ""
     validate_record(record)
     for issue in conflicts:
@@ -162,13 +171,15 @@ def extract_with_vision(
     body = {
         "model": config.model,
         "temperature": 0,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": data_url}},
-            ],
-        }],
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }
+        ],
     }
     request = urllib.request.Request(
         f"{config.base_url}/chat/completions",

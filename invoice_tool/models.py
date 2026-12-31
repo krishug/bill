@@ -48,6 +48,12 @@ class InvoiceRecord:
     recognition_source: str = "local"
     source_page: int | None = None
     source_pages: list[int] = field(default_factory=list)
+    # Values and their page numbers survive revalidation and manual corrections.
+    page_values: dict[int, dict[str, Any]] = field(default_factory=dict)
+    conflicts: list[str] = field(default_factory=list)
+    edited: bool = False
+    cloud_used: bool = False
+    cloud_fields: dict[str, Any] = field(default_factory=dict)
 
     def as_cloud_fields(self) -> dict[str, Any]:
         return {

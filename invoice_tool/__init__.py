@@ -1,3 +1,6 @@
 """Local-first invoice image extraction and Excel export."""
 
-__version__ = "0.1.0"
+import os
+
+os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
+__version__ = "2.0.0"
